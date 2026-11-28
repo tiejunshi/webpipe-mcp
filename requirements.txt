@@ -1,2 +1,4 @@
-webpipe-sdk>=0.1.2
-fastmcp>=4.0
+# C11：SDK 内部 API 被 server.py 依赖（client._http、BrowserSession 构造签名），
+# 上游 minor 升级可能破坏内部结构。锁定兼容范围：patch 升级自由，minor 需人工验证。
+webpipe-sdk>=0.1.2,<0.2
+fastmcp>=4.0,<5.0
