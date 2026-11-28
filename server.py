@@ -13,7 +13,7 @@ Auth:
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 import base64
 import os
@@ -338,14 +338,22 @@ _CRAWL_PAYLOAD_LIMIT = 100 * 1024   # 序列化后超过此值启动大结果防
 _CRAWL_PAGE_PREVIEW = 2 * 1024      # 未配置落盘时每页保留的预览字符数
 
 
+def _artifact_dir() -> str:
+    """C30：落盘目录。env 指定则用之（自定义路径），否则默认 server.py
+    所在目录下的 artifacts/ —— 普通用户零配置即可享受截图/大结果落盘。"""
+    env_dir = os.environ.get("WEBPIPE_ARTIFACT_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "artifacts")
+
+
 def _protect_crawl_payload(payload: Any) -> Any:
     """crawl 大结果 context 防护（≤100KB 原样返回，默认行为不变）。
 
     - ≤100KB：逐字节不变（绝大多数小 crawl 的既有行为）。
-    - >100KB 且配置了 WEBPIPE_ARTIFACT_DIR：每页完整落盘为 .md 文件，
-      data 改为文件清单（url/title/chars/saved_to），context 只剩清单。
-    - >100KB 且未配置：每页 content 截断为前 2KB 预览 + truncated 标记 +
-      warning（不沉默丢数据，给出替代方案）。落盘失败自动回退到截断。
+    - >100KB：每页完整落盘为 .md 文件（目录默认 server 目录 artifacts/，
+      env WEBPIPE_ARTIFACT_DIR 可自定义），data 改为文件清单
+      （url/title/chars/saved_to），context 只剩清单。
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         return payload
@@ -357,7 +365,7 @@ def _protect_crawl_payload(payload: Any) -> Any:
         return payload
 
     pages = [p if isinstance(p, dict) else {"content": p} for p in payload["data"]]
-    artifact_dir = os.environ.get("WEBPIPE_ARTIFACT_DIR", "").strip()
+    artifact_dir = _artifact_dir()
     if artifact_dir:
         try:
             os.makedirs(artifact_dir, exist_ok=True)
@@ -402,9 +410,9 @@ def _protect_crawl_payload(payload: Any) -> Any:
     payload["data"] = truncated
     payload["data_truncated"] = True
     payload["warning"] = (
-        f"crawl 结果过大（{size // 1024} KB），每页内容已截断为前 2 KB 预览；"
-        f"配置 WEBPIPE_ARTIFACT_DIR 后大结果将自动落盘为完整 .md 文件，"
-        f"或调小 limit / 用 include_paths 缩小范围"
+        f"crawl 结果过大（{size // 1024} KB）且落盘失败，每页内容已截断为"
+        f"前 2 KB 预览；请检查 artifacts 目录可写性（env WEBPIPE_ARTIFACT_DIR "
+        f"可自定义路径），或调小 limit / 用 include_paths 缩小范围"
     )
     return payload
 
@@ -1080,9 +1088,10 @@ def webpipe_browser(
       scroll_wait, scroll_step) and the page is scrolled before the final scrape.
     - screenshots return per-step results inside "steps"; the final page
       content is under "final_page" (or inside the navigate step result).
-      Set the WEBPIPE_ARTIFACT_DIR env var (a directory path in mcp.json)
-      to have screenshots written there as PNG files instead of inline
-      base64 — strongly recommended to protect the agent context.
+      Screenshots are always written as PNG files (default: the artifacts/
+      directory next to server.py; set the WEBPIPE_ARTIFACT_DIR env var to
+      customize the path) — the result carries only the file path, so the
+      agent context stays clean.
     - actions run sequentially; a failing action records {"error": ...} for
       that step and the remaining actions still run.
 
@@ -1095,10 +1104,9 @@ def webpipe_browser(
             select(selector, value), press(key, selector?, wait_after?),
             scroll(direction?, amount?), wait(ms), wait_for(selector, timeout?),
             hover(selector), check(selector), screenshot(full_page?),
-            evaluate(expression). Screenshots are saved as PNG files to
-            WEBPIPE_ARTIFACT_DIR (mcp.json env) when set — the result then
-            carries only the file path; otherwise the base64 image comes
-            back inline (a size warning is attached when it is large).
+            evaluate(expression). Screenshots are always saved as PNG files
+            (default: artifacts/ next to server.py; WEBPIPE_ARTIFACT_DIR env
+            overrides the path) — the result carries only the file path.
         navigate_url: Navigate to this URL and scrape it (runs a navigate step).
         formats: Output formats of the final scrape. Default ["markdown"];
             pass it explicitly when calling with `actions` or reusing a
@@ -1341,15 +1349,14 @@ def webpipe_browser(
 
 
 def _handle_screenshot_result(shot: Any, full_page: bool) -> Any:
-    """处理 screenshot 返回值，保护 Agent context。
+    """处理 screenshot 返回值，保护 Agent context（C30：默认落盘）。
 
-    - 设置了 WEBPIPE_ARTIFACT_DIR 时：base64 PNG 解码落盘（screenshot_<时间戳>.png，
-      目录不存在自动创建），返回 {"saved_to", "bytes", "full_page"}——context 里只剩路径；
-      落盘失败回退为返回 base64 + warning（不吞错、不假装截图存在）。
-    - 未设置时保持原样返回（数据内容不变），仅当 base64 超过 50KB 时附加 warning
-      提示可配置环境变量——让 Agent 知道有更优方式，又不产生噪音。
+    - base64 PNG 解码落盘（screenshot_<时间戳>.png，目录不存在自动创建），
+      返回 {"saved_to", "bytes", "full_page"}——context 里只剩路径。
+      目录默认 server 目录 artifacts/，env WEBPIPE_ARTIFACT_DIR 可自定义。
+    - 落盘失败回退为返回 base64 + warning（不吞错、不假装截图存在），
+      warning 提示检查目录可写性。
     """
-    _WARN_THRESHOLD = 50 * 1024
 
     def _find_b64(obj: Any) -> Optional[str]:
         """在返回 dict 的常见字段中定位 base64 图片数据。"""
@@ -1375,7 +1382,7 @@ def _handle_screenshot_result(shot: Any, full_page: bool) -> Any:
     if b64 is None:
         return shot  # 结构不符合预期，原样返回（不猜测）
 
-    artifact_dir = os.environ.get("WEBPIPE_ARTIFACT_DIR", "").strip()
+    artifact_dir = _artifact_dir()
     if artifact_dir:
         try:
             os.makedirs(artifact_dir, exist_ok=True)
@@ -1393,19 +1400,12 @@ def _handle_screenshot_result(shot: Any, full_page: bool) -> Any:
                 **(shot if isinstance(shot, dict) else {"data": shot}),
                 "warning": (
                     f"截图落盘失败（{type(se).__name__}: {se}），"
-                    f"结果以 base64 形式返回；请检查 WEBPIPE_ARTIFACT_DIR 的可写性"
+                    f"结果以 base64 形式返回；请检查 artifacts 目录可写性"
+                    f"（env WEBPIPE_ARTIFACT_DIR 可自定义路径）"
                 ),
             }
 
-    if len(b64) > _WARN_THRESHOLD:
-        return {
-            **(shot if isinstance(shot, dict) else {"data": shot}),
-            "warning": (
-                f"截图为 {len(b64) // 1024} KB 的 base64 数据，会占用大量上下文；"
-                f"建议在 mcp.json 的 env 中配置 WEBPIPE_ARTIFACT_DIR（目录路径），"
-                f"截图将自动落盘保存，返回值只含文件路径"
-            ),
-        }
+    # 理论上不可达（_artifact_dir 恒返回非空路径）；防御性兜底：原样返回
     return shot
 
 

@@ -10,6 +10,9 @@ tests/
 .env
 *.key
 
+# 运行产物（截图/大结果落盘），不进仓库
+artifacts/
+
 # 编辑器
 .vscode/
 .idea/

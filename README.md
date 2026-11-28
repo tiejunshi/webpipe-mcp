@@ -173,7 +173,7 @@ Crawl a site recursively. Blocks until the job finishes (same behavior as the SD
 | `scrape_formats` | string[] | Formats scraped per page. Default `["markdown"]` |
 | `use_proxy` / `proxy` / `cookie` / `api_key` / `base_url` | | Same as above |
 
-Always pass a finite `timeout` and a small `limit` for large sites. Results larger than ~100 KB are protected: with `WEBPIPE_ARTIFACT_DIR` configured each page is saved as a `.md` file and the response carries a file manifest; otherwise pages are truncated to a 2 KB preview with a warning.
+Always pass a finite `timeout` and a small `limit` for large sites. Results larger than ~100 KB are protected automatically: each page is saved as a `.md` file (default: the `artifacts/` directory next to `server.py`; set `WEBPIPE_ARTIFACT_DIR` to customize the path) and the response carries a file manifest. If saving fails, pages fall back to a 2 KB preview with a warning.
 
 For long-running crawls prefer the non-blocking pair:
 
@@ -218,7 +218,7 @@ A persistent headless browser. Three usage patterns:
 
 Supported action types: `click`, `fill`, `select`, `press`, `scroll`, `wait`, `wait_for`, `hover`, `check`, `screenshot`, `evaluate`. Actions run sequentially; a failing action records an `error` for that step and the remaining actions still run.
 
-Screenshots: with the `WEBPIPE_ARTIFACT_DIR` env var configured, each screenshot is saved as a PNG file and the result carries the file path instead of inline base64 (strongly recommended — a full-page PNG can be megabytes of context otherwise).
+Screenshots: every screenshot is saved as a PNG file (default: the `artifacts/` directory next to `server.py`; set the `WEBPIPE_ARTIFACT_DIR` env var to customize the path) and the result carries the file path instead of inline base64 — a full-page PNG can be megabytes of context otherwise. If saving fails, the base64 image is returned with a warning instead.
 
 ## Environment variables
 
@@ -226,7 +226,7 @@ Screenshots: with the `WEBPIPE_ARTIFACT_DIR` env var configured, each screenshot
 | --- | --- |
 | `WEBPIPE_API_KEY` | API key used when a tool call does not pass `api_key` explicitly |
 | `WEBPIPE_API_URL` | API base URL override. Default: `https://api.web2json.ai` |
-| `WEBPIPE_ARTIFACT_DIR` | Directory for saving screenshots (PNG) and large crawl results (per-page `.md` files) instead of returning bulky inline data |
+| `WEBPIPE_ARTIFACT_DIR` | Custom directory for saving screenshots (PNG) and large crawl results (per-page `.md` files). Default: `artifacts/` next to `server.py` |
 
 ## Error handling
 
