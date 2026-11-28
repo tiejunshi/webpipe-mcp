@@ -17,6 +17,7 @@ __version__ = "1.1.0"
 
 import base64
 import os
+import sys
 import json
 from datetime import datetime
 from typing import Any, Optional, Sequence
@@ -103,7 +104,7 @@ Escalate to webpipe_crawl for bulk needs, webpipe_browser for JS-gated pages.
 mcp = FastMCP(
     name="webpipe",
     instructions=_INSTRUCTIONS,
-    version="0.2.0",
+    version=__version__,  # 与 __version__ 单一来源同步，防版本漂移
 )
 
 # ---------------------------------------------------------------------------
@@ -219,12 +220,19 @@ _SERVER_ERROR_HINTS = [
 ]
 
 
-def _server_error_hint(e: Exception) -> Optional[tuple[str, bool]]:
-    """按错误消息子串匹配服务端错误码表；返回 (recovery 文案, retryable) 或 None。"""
+def _server_error_hint(
+    e: Exception, context: Optional[str] = None
+) -> Optional[tuple[str, bool]]:
+    """按错误消息子串匹配服务端错误码表；返回 (recovery 文案, retryable) 或 None。
+
+    C31：context（如 "browser"）若命中条目里的同名分叉文案则优先用之，
+    否则回落 entry["default"]——修复 8106 的 browser 专属文案从未生效的问题。
+    """
     text = str(e)
     for entry in _SERVER_ERROR_HINTS:
         if entry["match"] in text:
-            return entry["default"], entry["retryable"]
+            hint = entry.get(context) if context else None
+            return (hint or entry["default"]), entry["retryable"]
     return None
 
 
@@ -241,7 +249,7 @@ def _friendly_error(e: Exception, context: Optional[str] = None) -> str:
         return text + _RETRY_HINT if retryable else text + _NO_RETRY_HINT
 
     # ① 服务端错误码精确匹配（SDK 包装后消息文本是稳定锚点）
-    matched = _server_error_hint(e)
+    matched = _server_error_hint(e, context)
     if matched:
         hint, retryable = matched
         return _with_retry(f"❌ Request failed: {e}\nRecovery: {hint}.", retryable)
@@ -265,8 +273,8 @@ def _friendly_error(e: Exception, context: Optional[str] = None) -> str:
             return (
                 f"❌ Browser session not found: {e}\n"
                 f"Recovery: the session has been destroyed (idle 5 minutes or "
-                f"1-hour lifetime cap) or never existed. Create a new session; "
-                f"persist login state via session_name for reuse."
+                f"lifetime cap: ttl 600-3600s) or never existed. Create a new "
+                f"session; persist login state via session_name for reuse."
                 f"{_NO_RETRY_HINT}"
             )
         return (
@@ -1263,10 +1271,8 @@ def webpipe_browser(
             result["clear_response"] = clear_result
             cookie_mgmt_done = True
 
-        if cookie_mgmt_done:
-            # cookie 管理模式下跳过 navigate/actions/scrape/save_session，
-            # 序列化统一走函数末尾单出口（1 教训：finally 补写的 closed 才能进 JSON）
-            pass
+        # cookie_action=get/clear 的分支已各自写入结果字段；
+        # navigate/actions/scrape/save_session 由下方四个独立守卫按 cookie_mgmt_done 跳过。
 
         # --- Navigate ---
         if not cookie_mgmt_done and navigate_url:
@@ -1318,9 +1324,6 @@ def webpipe_browser(
             except Exception:
                 pass
 
-        if not auto_close:
-            result["closed"] = False
-            result["session_id"] = session.id
     except Exception as e:
         error_text = _friendly_error(e, context="browser")
     finally:
@@ -1531,9 +1534,11 @@ def _check_sdk_version() -> None:
     try:
         from webpipe import __version__ as sdk_version
     except ImportError:
+        # stderr：stdio 模式下 stdout 是 JSON-RPC 协议通道，诊断信息必须走 stderr
         print(
             "❌ webpipe-sdk is not installed. Run: pip install "
-            f"'webpipe-sdk>={_SDK_COMPAT_RANGE.rstrip('.x')}'"
+            f"'webpipe-sdk>={_SDK_COMPAT_RANGE.rstrip('.x')}'",
+            file=sys.stderr,
         )
         raise SystemExit(1)
     major_minor = ".".join((sdk_version or "0.0.0").split(".")[:2])
@@ -1544,7 +1549,8 @@ def _check_sdk_version() -> None:
             f"(client._http, BrowserSession signatures) that may have changed. "
             f"Install a compatible version: pip install 'webpipe-sdk>=0.1.2,<0.2'. "
             f"If you intentionally upgraded, review _session_by_id and re-test "
-            f"before raising the gate."
+            f"before raising the gate.",
+            file=sys.stderr,
         )
         raise SystemExit(1)
 
