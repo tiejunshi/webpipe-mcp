@@ -225,8 +225,8 @@ def _server_error_hint(
 ) -> Optional[tuple[str, bool]]:
     """按错误消息子串匹配服务端错误码表；返回 (recovery 文案, retryable) 或 None。
 
-    C31：context（如 "browser"）若命中条目里的同名分叉文案则优先用之，
-    否则回落 entry["default"]——修复 8106 的 browser 专属文案从未生效的问题。
+    context（如 "browser"）若命中条目里的同名分叉文案则优先用之，
+    否则回落 entry["default"]——让 browser 场景拿到会话销毁专属指引。
     """
     text = str(e)
     for entry in _SERVER_ERROR_HINTS:
@@ -239,8 +239,8 @@ def _server_error_hint(
 def _friendly_error(e: Exception, context: Optional[str] = None) -> str:
     """Convert SDK exceptions into agent-friendly text with recovery hints.
 
-    C12 三层：① 服务端错误码消息匹配（_SERVER_ERROR_HINTS，最精确）；
-    ② SDK 异常类型分类（现状行为）；③ 统一标注可重试性。
+    三层匹配，精确度递减：① 服务端错误码消息匹配（_SERVER_ERROR_HINTS，
+    最精确）；② SDK 异常类型分类；③ 统一标注可重试性。
     context（"browser"/"crawl"/"scrape"/"map"/"auth"）仅影响个别分叉文案；
     不传 context 时行为与旧版一致。
     """
@@ -347,8 +347,8 @@ _CRAWL_PAGE_PREVIEW = 2 * 1024      # 未配置落盘时每页保留的预览字
 
 
 def _artifact_dir() -> str:
-    """C30：落盘目录。env 指定则用之（自定义路径），否则默认 server.py
-    所在目录下的 artifacts/ —— 普通用户零配置即可享受截图/大结果落盘。"""
+    """落盘目录。env WEBPIPE_ARTIFACT_DIR 指定则用之（自定义路径），否则默认
+    server.py 所在目录下的 artifacts/ —— 普通用户零配置即可享受截图/大结果落盘。"""
     env_dir = os.environ.get("WEBPIPE_ARTIFACT_DIR", "").strip()
     if env_dir:
         return env_dir
@@ -1181,7 +1181,7 @@ def webpipe_browser(
         an explicit auto_close). On failure, an error string with recovery
         hints (see server instructions).
     """
-    # 会话句柄提到 try 外，finally 中按 auto_close 决策关闭（1：异常路径不泄漏并发名额）
+    # 会话句柄提到 try 外，finally 中按 auto_close 决策关闭（异常路径也不泄漏并发名额）
     session = None
     # 复用既有会话（session_id）时默认保持打开，避免误关要复用的持久会话；
     # 新建会话场景默认用完即关，防止并发名额泄漏。显式传值始终优先。
@@ -1199,7 +1199,7 @@ def webpipe_browser(
         wants_content = formats is not None or bool(scroll_to_bottom) or bool(max_scrolls)
         formats = formats or ["markdown"]
 
-        # --- Cookie 入参识别（5：结构化 JSON 走 set_cookies 两段式，绕开
+        # --- Cookie 入参识别（结构化 JSON 走 set_cookies 两段式，绕开
         #     cookie_action="get"/"clear" 时改为读取/清空会话 cookie）---
         structured_cookies = (
             _parse_structured_cookies(cookie) if cookie is not None else None
@@ -1212,7 +1212,7 @@ def webpipe_browser(
         # --- Get / create session ---
         if session_id:
             session = _session_by_id(client, session_id)
-            # C9 修正（官方文档）：starting 会话放行——服务端对 starting
+            # 按官方文档：starting 会话放行——服务端对 starting
             # 会话的命令会自动等待就绪（最长 60s），报错反而拦截合法复用
             if getattr(session, "status", None) == "starting":
                 result["warning"] = (
@@ -1232,7 +1232,7 @@ def webpipe_browser(
             if ttl is not None:
                 # ttl 透传（官方 API 支持 600-3600，SDK create() 未封装）：
                 # 借用 SDK HTTP 层直连（Firecrawl MCP 对未封装端点的同款做法），
-                # 认证/头/超时仍由 SDK HttpClient 负责；受 C11 版本门禁保护
+                # 认证/头/超时仍由 SDK HttpClient 负责；受启动时的 SDK 版本门禁保护
                 if not 600 <= int(ttl) <= 3600:
                     raise ValueError(
                         f"❌ ttl 超出服务端允许范围（600-3600 秒），收到：{ttl}"
@@ -1257,7 +1257,7 @@ def webpipe_browser(
         if structured_cookies:
             result["cookies_injected"] = len(structured_cookies)
 
-        # --- Cookie 读取 / 清空（6：补齐 SDK get_cookies/clear_cookies 能力）---
+        # --- Cookie 读取 / 清空（补齐 SDK get_cookies/clear_cookies 能力）---
         if cookie_action == "get":
             cookies_got = session.get_cookies()
             result["cookies"] = [
@@ -1302,7 +1302,7 @@ def webpipe_browser(
                 except Exception as ae:
                     result["steps"].append({"index": i, "type": atype, "error": str(ae)})
 
-        # --- Final scrape (only when content is actually requested; see C4) ---
+        # --- Final scrape (only when content is actually requested) ---
         if not cookie_mgmt_done and not navigate_url and (wants_content or (not actions and not session_id)):
             scrape_kwargs: dict[str, Any] = {"formats": formats}
             if scroll_to_bottom is not None:
@@ -1352,7 +1352,7 @@ def webpipe_browser(
 
 
 def _handle_screenshot_result(shot: Any, full_page: bool) -> Any:
-    """处理 screenshot 返回值，保护 Agent context（C30：默认落盘）。
+    """处理 screenshot 返回值，保护 Agent context（默认落盘）。
 
     - base64 PNG 解码落盘（screenshot_<时间戳>.png，目录不存在自动创建），
       返回 {"saved_to", "bytes", "full_page"}——context 里只剩路径。
@@ -1492,7 +1492,7 @@ def _session_by_id(client: WebpipeClient, session_id: str):
         )
     status = getattr(info, "status", None)
     if status == "starting":
-        # C9 修正：官方文档——命令发出时若会话仍在 starting，服务端自动等待
+        # 按官方文档：命令发出时若会话仍在 starting，服务端自动等待
         # 就绪后执行（最长 60 秒）。放行比报错更符合服务端语义。
         return BrowserSession(client._http, info)
     if status != "running":
@@ -1521,7 +1521,7 @@ def _session_by_id(client: WebpipeClient, session_id: str):
 
 
 # ---------------------------------------------------------------------------
-# SDK version gate (C11)
+# SDK version gate
 # ---------------------------------------------------------------------------
 
 # server.py 依赖 SDK 内部结构（client._http、BrowserSession 构造签名等），
